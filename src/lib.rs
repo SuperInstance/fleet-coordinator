@@ -47,14 +47,17 @@ impl FleetCoordinator {
 
     /// Register a new node.
     pub fn register(&mut self, id: &str, address: &str, capacity: u32, tags: Vec<String>) {
-        self.nodes.insert(id.to_string(), FleetNode {
-            id: id.to_string(),
-            address: address.to_string(),
-            status: NodeStatus::Healthy,
-            capacity,
-            load: 0,
-            tags,
-        });
+        self.nodes.insert(
+            id.to_string(),
+            FleetNode {
+                id: id.to_string(),
+                address: address.to_string(),
+                status: NodeStatus::Healthy,
+                capacity,
+                load: 0,
+                tags,
+            },
+        );
     }
 
     /// Update a node's status.
@@ -66,7 +69,8 @@ impl FleetCoordinator {
 
     /// Find the best healthy node for a task (least loaded, matching tags).
     pub fn find_node(&self, required_tags: &[String], weight: u32) -> Option<&FleetNode> {
-        self.nodes.values()
+        self.nodes
+            .values()
             .filter(|n| n.status == NodeStatus::Healthy)
             .filter(|n| n.capacity >= n.load + weight)
             .filter(|n| required_tags.iter().all(|t| n.tags.contains(t)))
@@ -74,7 +78,12 @@ impl FleetCoordinator {
     }
 
     /// Assign a task to the best available node.
-    pub fn assign_task(&mut self, task_id: &str, required_tags: Vec<String>, weight: u32) -> Option<String> {
+    pub fn assign_task(
+        &mut self,
+        task_id: &str,
+        required_tags: Vec<String>,
+        weight: u32,
+    ) -> Option<String> {
         let node_id = {
             let node = self.find_node(&required_tags, weight)?;
             node.id.clone()
@@ -82,12 +91,15 @@ impl FleetCoordinator {
         if let Some(node) = self.nodes.get_mut(&node_id) {
             node.load += weight;
         }
-        self.tasks.insert(task_id.to_string(), FleetTask {
-            id: task_id.to_string(),
-            required_tags,
-            weight,
-            assigned_to: Some(node_id.clone()),
-        });
+        self.tasks.insert(
+            task_id.to_string(),
+            FleetTask {
+                id: task_id.to_string(),
+                required_tags,
+                weight,
+                assigned_to: Some(node_id.clone()),
+            },
+        );
         Some(node_id)
     }
 
@@ -109,15 +121,29 @@ impl FleetCoordinator {
     pub fn utilization(&self) -> f64 {
         let total_capacity: u32 = self.nodes.values().map(|n| n.capacity).sum();
         let total_load: u32 = self.nodes.values().map(|n| n.load).sum();
-        if total_capacity == 0 { return 0.0; }
+        if total_capacity == 0 {
+            return 0.0;
+        }
         (total_load as f64 / total_capacity as f64) * 100.0
     }
 
     /// Count nodes by status.
     pub fn status_summary(&self) -> (usize, usize, usize) {
-        let healthy = self.nodes.values().filter(|n| n.status == NodeStatus::Healthy).count();
-        let degraded = self.nodes.values().filter(|n| n.status == NodeStatus::Degraded).count();
-        let offline = self.nodes.values().filter(|n| n.status == NodeStatus::Offline).count();
+        let healthy = self
+            .nodes
+            .values()
+            .filter(|n| n.status == NodeStatus::Healthy)
+            .count();
+        let degraded = self
+            .nodes
+            .values()
+            .filter(|n| n.status == NodeStatus::Degraded)
+            .count();
+        let offline = self
+            .nodes
+            .values()
+            .filter(|n| n.status == NodeStatus::Offline)
+            .count();
         (healthy, degraded, offline)
     }
 }
