@@ -1,6 +1,6 @@
 # fleet-coordinator
 
-**Centralized fleet node coordination** — registration, health monitoring, tag-based task assignment, and least-loaded load balancing. Manages a pool of nodes with capacity-based scheduling, where each task consumes resources from its assigned node until completion.
+**Centralized fleet node coordination** — registration, node status, tag-based task assignment, and least-loaded load balancing. Manages a pool of nodes with capacity-based scheduling, where each task consumes resources from its assigned node until completion.
 
 ## Why It Matters
 
@@ -14,7 +14,7 @@ This crate implements a simple but correct coordinator that models these concern
 
 - **Tag-based filtering**: Tasks require specific capabilities (e.g., "gpu", "highmem"). Only nodes with matching tags are eligible.
 - **Least-loaded scheduling**: Among eligible nodes, pick the one with the lowest current load. This minimizes maximum node utilization — a classical scheduling objective.
-- **Health awareness**: Unhealthy or offline nodes are excluded from scheduling. The status summary gives fleet-wide visibility.
+- **Status awareness**: Only `Healthy` nodes are scheduled. You set the status; the crate does not probe nodes. The status summary gives fleet-wide visibility.
 
 ## How It Works
 
@@ -41,11 +41,7 @@ The `find_node` method implements constraint filtering + least-loaded selection:
 
 **Complexity**: O(n) where n = number of nodes. Each node is checked against three filters.
 
-This is a greedy online algorithm. It achieves a competitive ratio of O(1) against the optimal offline algorithm for identical machines (by the Graham's list scheduling bound):
-
-$$\frac{C_{\text{greedy}}}{C_{\text{opt}}} \leq 2 - \frac{1}{n}$$
-
-Where C is the makespan (maximum load across all nodes). For large n, the greedy solution is at most 2× the optimal.
+This is a greedy online algorithm: it never moves a task once placed. Equal loads are broken by the smallest node id.
 
 ### Load Release
 
@@ -65,10 +61,10 @@ This is the fleet-wide utilization percentage. At 100%, all capacity is consumed
 
 ### Status Summary
 
-The coordinator tracks three health states:
+The coordinator records three states, which you set:
 - **Healthy**: Fully operational, eligible for task assignment
-- **Degraded**: Operational but with issues (high latency, reduced capacity) — still eligible
-- **Offline**: Unreachable or failed — not eligible
+- **Degraded**: Operational but with issues (high latency, reduced capacity) — not given new tasks; existing ones stay
+- **Offline**: Unreachable or failed — not eligible; its tasks lose their node and `set_status` returns their ids
 
 ### Complexity Analysis
 
@@ -97,7 +93,7 @@ fleet.register("node-2", "10.0.0.2", 100, vec!["gpu".into(), "highmem".into()]);
 
 // Assign tasks (least-loaded wins)
 let assigned = fleet.assign_task("train-model", vec!["gpu".into()], 30).unwrap();
-println!("Assigned to: {}", assigned);  // "node-1" (both eligible, tie → either)
+println!("Assigned to: {}", assigned);  // "node-1" (equal load, smallest id)
 assert!((fleet.utilization() - 15.0).abs() < 0.01);  // 30/200 = 15%
 
 // Complete a task
@@ -115,7 +111,7 @@ assert_eq!(offline, 1);
 ### `FleetCoordinator`
 - `new() -> Self` — Empty fleet
 - `register(&mut self, id, address, capacity, tags)` — Register a healthy node
-- `set_status(&mut self, node_id, status)` — Update node health
+- `set_status(&mut self, node_id, status) -> Vec<String>` — Set node status; returns tasks orphaned by `Offline`
 - `assign_task(&mut self, task_id, required_tags, weight) -> Option<String>` — Assign to least-loaded eligible node; returns node ID
 - `complete_task(&mut self, task_id) -> bool` — Release task load from its node
 - `utilization(&self) -> f64` — Fleet-wide utilization percentage

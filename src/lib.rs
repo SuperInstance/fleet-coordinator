@@ -1,5 +1,5 @@
 //! # fleet-coordinator
-//! Coordinate a fleet of nodes: registration, health checks, task assignment, and load balancing.
+//! Coordinate a fleet of nodes: registration, node status, task assignment, and load balancing.
 
 use std::collections::HashMap;
 
@@ -37,6 +37,12 @@ pub struct FleetCoordinator {
     tasks: HashMap<String, FleetTask>,
 }
 
+impl Default for FleetCoordinator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FleetCoordinator {
     pub fn new() -> Self {
         Self {
@@ -45,8 +51,10 @@ impl FleetCoordinator {
         }
     }
 
-    /// Register a new node.
+    /// Register a node, or update one that is already known. Tasks already
+    /// assigned to it keep counting towards its load.
     pub fn register(&mut self, id: &str, address: &str, capacity: u32, tags: Vec<String>) {
+        let load = self.nodes.get(id).map_or(0, |n| n.load);
         self.nodes.insert(
             id.to_string(),
             FleetNode {
@@ -54,17 +62,32 @@ impl FleetCoordinator {
                 address: address.to_string(),
                 status: NodeStatus::Healthy,
                 capacity,
-                load: 0,
+                load,
                 tags,
             },
         );
     }
 
-    /// Update a node's status.
-    pub fn set_status(&mut self, node_id: &str, status: NodeStatus) {
-        if let Some(node) = self.nodes.get_mut(node_id) {
-            node.status = status;
+    /// Set a node's status. A node set `Offline` gives up its tasks: they stay
+    /// on record with no node, and their ids are returned (sorted) so that
+    /// they can be assigned again.
+    pub fn set_status(&mut self, node_id: &str, status: NodeStatus) -> Vec<String> {
+        let mut orphaned = Vec::new();
+        let Some(node) = self.nodes.get_mut(node_id) else {
+            return orphaned;
+        };
+        if status == NodeStatus::Offline {
+            for task in self.tasks.values_mut() {
+                if task.assigned_to.as_deref() == Some(node_id) {
+                    task.assigned_to = None;
+                    orphaned.push(task.id.clone());
+                }
+            }
+            node.load = 0;
         }
+        node.status = status;
+        orphaned.sort();
+        orphaned
     }
 
     /// Find the best healthy node for a task (least loaded, matching tags).
@@ -72,25 +95,33 @@ impl FleetCoordinator {
         self.nodes
             .values()
             .filter(|n| n.status == NodeStatus::Healthy)
-            .filter(|n| n.capacity >= n.load + weight)
+            .filter(|n| n.capacity.saturating_sub(n.load) >= weight)
             .filter(|n| required_tags.iter().all(|t| n.tags.contains(t)))
-            .min_by_key(|n| n.load)
+            .min_by_key(|n| (n.load, &n.id))
     }
 
-    /// Assign a task to the best available node.
+    /// Assign a task to the best available node. Assigning an id that is
+    /// already in use replaces that task. If no node fits, nothing changes.
     pub fn assign_task(
         &mut self,
         task_id: &str,
         required_tags: Vec<String>,
         weight: u32,
     ) -> Option<String> {
-        let node_id = {
-            let node = self.find_node(&required_tags, weight)?;
-            node.id.clone()
-        };
-        if let Some(node) = self.nodes.get_mut(&node_id) {
-            node.load += weight;
+        let old = self
+            .tasks
+            .get(task_id)
+            .and_then(|t| Some((t.assigned_to.clone()?, t.weight)));
+        if let Some((node_id, old_weight)) = &old {
+            self.add_load(node_id, -i64::from(*old_weight));
         }
+        let Some(node_id) = self.find_node(&required_tags, weight).map(|n| n.id.clone()) else {
+            if let Some((node_id, old_weight)) = &old {
+                self.add_load(node_id, i64::from(*old_weight));
+            }
+            return None;
+        };
+        self.add_load(&node_id, i64::from(weight));
         self.tasks.insert(
             task_id.to_string(),
             FleetTask {
@@ -101,6 +132,13 @@ impl FleetCoordinator {
             },
         );
         Some(node_id)
+    }
+
+    fn add_load(&mut self, node_id: &str, delta: i64) {
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            let load = (i64::from(node.load) + delta).clamp(0, i64::from(u32::MAX));
+            node.load = load as u32;
+        }
     }
 
     /// Complete a task and release its load from the assigned node.
@@ -119,8 +157,8 @@ impl FleetCoordinator {
 
     /// Fleet-wide utilization as a percentage (0.0 - 100.0).
     pub fn utilization(&self) -> f64 {
-        let total_capacity: u32 = self.nodes.values().map(|n| n.capacity).sum();
-        let total_load: u32 = self.nodes.values().map(|n| n.load).sum();
+        let total_capacity: u64 = self.nodes.values().map(|n| u64::from(n.capacity)).sum();
+        let total_load: u64 = self.nodes.values().map(|n| u64::from(n.load)).sum();
         if total_capacity == 0 {
             return 0.0;
         }
